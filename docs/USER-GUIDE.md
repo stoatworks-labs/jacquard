@@ -17,7 +17,7 @@ fair to put one on a GPU.
 rather than captured from Resolume: 160 ends, square crossings, floats of at most ten, a black
 warp and six shuttles dyed from the picture.*
 
-> **Before you rely on this:** released at **v0.1.1**, and still early days. The weaving is
+> **Before you rely on this:** this is **v0.1.2**, and it's still early days. The weaving is
 > measured rather than asserted, by a harness that drives the real plugin class headlessly, at
 > two rasters and on a software renderer: every pick the loom weaves costs exactly what an
 > exhaustive search over every shuttle and every lift pattern finds, on 960 woven picks and 200
@@ -26,12 +26,16 @@ warp and six shuttles dyed from the picture.*
 > ratio over 3,600 crossings; a twill's diagonal lands at exactly one end across per pick down;
 > every pick shows one weft colour and it's a shuttle's; from a distance the cloth is nearer
 > the picture than any single colour; the shuttles and the loom's memory survive a resize; the
-> cloth is opaque over a clip with alpha; and over a black ground the ties scatter rather than
-> line up down the ends. Nine models broken on purpose are each shown to fail their check, and all 13 controls are shown to change the picture. **Each pick is optimal
-> given the picks above it; the cloth as a whole isn't** (see How it works). It has **never been
-> loaded into Resolume on macOS**: the one host it's run in there is the fleet's own test
-> host, `oxbow`, for 120 frames.
-> On Windows it has: the v0.1.1 DLL release.yml built from this source loads in Resolume Arena 7.27.1 on software rendering (win-lab, Mesa llvmpipe, no GPU), registers as `SW Jacquard` / `JQ01` / effect, all 19 host controls match what the plugin declares, it renders, Arena's log stays clean, and all 14 valued controls move the picture (38 to 68 levels against a noise floor of 0): 9 of the fleet Arena gate's 9 checks, one run on 2026-09-25 (v0.1.0's DLL passed the same 9, with 35 to 66). The gate's picture is a still, so it says nothing about how the cloth moves; software rendering says nothing about a GPU or about speed. MSVC compiled it first time.
+> cloth is opaque over a clip with alpha; over a black ground the ties scatter rather than
+> line up down the ends; a frame drawn three times, as Resolume draws it, is woven once and
+> comes out byte for byte as if drawn once; and the drawing state Resolume hands over comes back
+> as it was. Ten models broken on purpose are each shown to fail their check, and all 13 controls are shown to change the picture. **Each pick is optimal
+> given the picks above it; the cloth as a whole isn't** (see How it works). On macOS, Resolume
+> has only driven v0.1.2 through Arena's REST API: it loads in Arena 7.29, and its six presets
+> are listed, each recalls exactly, and each was drawn there as a still on a test picture,
+> never watched moving. The fleet's own test host, `oxbow`, has run it for 120 frames.
+> v0.1.2 on Windows: WINDOWS_PENDING.
+> On Windows, v0.1.1 has been through the gate: the v0.1.1 DLL release.yml built from this source loads in Resolume Arena 7.27.1 on software rendering (win-lab, Mesa llvmpipe, no GPU), registers as `SW Jacquard` / `JQ01` / effect, all 19 host controls match what the plugin declares, it renders, Arena's log stays clean, and all 14 valued controls move the picture (38 to 68 levels against a noise floor of 0): 9 of the fleet Arena gate's 9 checks, one run on 2026-09-25 (v0.1.0's DLL passed the same 9, with 35 to 66). The gate's picture is a still, so it says nothing about how the cloth moves; software rendering says nothing about a GPU or about speed. MSVC compiled it first time.
 > Try it on a spare layer before you put it in a show.
 >
 > This codebase was created with AI assistance, directed and reviewed by a human author.
@@ -98,6 +102,9 @@ Then:
    clip.
 6. **Ends → 48.** Coarse cloth, thick threads. **Max Float → 2** ties every float within two
    crossings, which forces a near-checkerboard.
+
+Several of those steps are also saved as presets in Resolume's own menu: see Presets in
+Resolume's preset menu, below.
 
 **Black grounds stay black** because the warp is near-black: where the clip is black the warp
 shows. Every float still has to be tied, so a black ground crossed by a bright pick carries that
@@ -193,9 +200,50 @@ it's the clip, with its own alpha.
 
 ---
 
+## Presets in Resolume's preset menu
+
+From v0.1.2, Resolume's own preset menu, the dropdown at the top of the effect's panel, has six
+presets for SW Jacquard. Jacquard has no Preset control of its own, so all six are Arena-only.
+Each sets **Ends**, **Thread Aspect**, **Max Float**, **Shuttles**, **Palette**, **Structure**,
+**Thread Shading** and **Warp Colour**. Every one shades the threads fully and keeps the
+near-black warp, so black grounds stay black, and all but Steep Twill keep square crossings:
+
+- **Coarse Cloth**: 48 ends, otherwise the defaults. Thick threads and a coarse picture.
+- **Heritage Dyes**: the Heritage Dyes palette with all eight shuttles loaded, iron black to
+  madder rose, at 160 ends. A fixed dye set instead of colours taken from the clip.
+- **Steep Twill**: Structure Twill at 120 ends, with Thread Aspect 2 (the slider all the way up).
+  Each crossing is twice as tall as it's wide, so the twill's diagonal climbs at 63.4° through
+  every tone.
+- **Satin Sheen**: Structure Satin at 200 ends. Smooth faces, with the tone carried mostly by
+  the shuttles.
+- **Two Shuttles**: two weft colours, dyed from the clip, at 96 ends. A pick can only be one of
+  the two, so the picture is carried almost entirely by structure.
+- **Tightly Tied**: Max Float 2. Every float is tied within two crossings, which forces a
+  near-checkerboard.
+
+**Thread Aspect only works with Picks on Auto.** The presets leave Picks alone, so if you've
+set Picks above 0 the crossings keep the shape your Picks gives them, and Steep Twill isn't
+steep. Set Picks back to Auto (0) first.
+
+`presets/arena.json`, in the source, has the exact names and values; the Loom, Threads and Look
+sections above say what each value does.
+
+There's nothing to install. The first time Arena or Avenue loads Jacquard, it writes them into
+`Documents/Resolume Arena/Presets/Video Effects/SW Jacquard/` (Avenue's own folders in Avenue)
+before Resolume reads that folder, so they're there on the first launch. Loaded anywhere but
+Resolume, it writes nothing. They leave **Picks** (0 is Auto, and a fixed count changes the
+crossing shape with the raster, so it stays your choice), **Zoom** (that's your framing),
+**Mix** and Arena's own Opacity alone. Jacquard only replaces a preset it wrote and you haven't
+changed: edit one and yours stays, delete one and it stays gone. Delete the whole `SW Jacquard`
+folder to get them all back, or set the environment variable `STOATWORKS_ARENA_PRESETS=off` to
+stop it writing anything.
+
+---
+
 ## How it works
 
-Three stages a frame:
+Three stages a frame (from v0.1.2 the first two run once a frame, however many times Resolume
+draws it; see below):
 
 1. **Cells** (GPU). One linear-light mean colour per crossing, over the clip's pixels whose
    centres fall in its rectangle (at most 320 × 320 crossings), read back to the CPU.
@@ -228,6 +276,17 @@ sphere (Metalive) 18.5% and 12.0% (13.6%); the slow nebula (SpaceUniverse) 1.9% 
 On the thin bright lines of Cyberspace the cloth moves more than the clip (8.1% against 16.1%;
 16.9%). There's no single steadiness figure, and it isn't one of the harness's checks.
 
+**It weaves each frame once, however many times Resolume draws it.** Resolume draws the same
+moment two or three times, for its preview, its output and its thumbnails. Before v0.1.2 every
+draw wove a whole new cloth, each remembering the draw before it, so on moving footage the
+preview, the output and the thumbnails showed different cloth, and the effect cost three times
+what it needed. From v0.1.2 the first draw of a moment weaves and the others draw that cloth
+again. A repeat draw still weaves if something the weave depends on has moved since: the grid
+(Ends, Picks, Thread Aspect), Max Float, Shuttles, Palette, Structure or Warp Colour. Thread
+Shading, Zoom and Mix are applied to every draw, so moving one of them only redraws the last
+weave. With one draw a frame the output is byte-identical to v0.1.1. If the host's clock stops
+altogether, the plugin weaves every draw again after eight repeats of the same moment.
+
 **What changed in v0.1.1: ties over black scatter.** In v0.1.0, where a bright pick crossed a
 black ground, the ties sat in the same ends pick after pick and read as short vertical dashes.
 The error the loom carries down the cloth varies a little from end to end even over flat black,
@@ -245,19 +304,28 @@ in Max Float + 1. The error seen from a distance moved by between −4% and +2% 
 ## Performance
 
 Measured by the offline harness on an M4 Max, best of three, `glFinish` both sides, on a machine
-shared with other work:
+shared with other work. Resolume draws each frame two or three times (its preview, its output,
+its thumbnails), so the harness draws each frame three times at one host time, the way Resolume
+does, and the figures are per frame, all three draws together (v0.1.2, 29 November 2026):
 
 | | 1280 × 720 | 1920 × 1080 | 3840 × 2160 | of which the CPU loom |
 | --- | --- | --- | --- | --- |
-| defaults, 160 × 90 crossings | 1.8 ms (11%) | 2.0 ms (12%) | 2.0 ms (12%) | 1.3 ms |
-| largest, 320 × 180 crossings | 5.5 ms (33%) | 5.7 ms (34%) | 6.7 ms (40%) | 4.7 ms |
+| defaults, 160 × 90 crossings | 1.8 ms (11%) | 2.1 ms (13%) | 2.5 ms (15%) | 1.4 ms |
+| largest, 320 × 180 crossings | 5.6 ms (34%) | 5.8 ms (35%) | 7.1 ms (43%) | 4.9 ms |
 
 (percentages of a 60 fps frame).
 
+v0.1.1, drawn the same way, took 6.1, 7.1 and 7.8 ms at the defaults and 17.1, 17.3 and
+20.5 ms at the largest grid, longer than a 60 fps frame, because it wove on every draw. From
+v0.1.2 it weaves once a frame and draws that cloth again for the other draws, which costs about
+a third as much. Drawn once a frame nothing changed: v0.1.2 measured 1.8–2.6 ms at the
+defaults and 5.6–6.9 ms at the largest grid (v0.1.1: 1.8–2.0 and 5.5–6.7 ms).
+
 The CPU half (the shuttles' k-means and the row programme for every pick) is most of the cost
 and doesn't depend on the output resolution; it rises with the number of crossings. There's one
-read-back a frame, of at most 1.6 MB. Nothing was timed inside Resolume, where the read-back is a
-stall the host has to wait for, and nothing was timed on Windows.
+read-back a frame, of at most 1.6 MB, however many times Resolume draws it. Nothing was timed
+inside Resolume, where the read-back is a stall the host has to wait for, and nothing was timed
+on Windows.
 
 ---
 
@@ -285,6 +353,18 @@ Lower Ends, or raise Zoom.
 **The clip's transparency is gone.** The cloth is opaque above Mix 0. Lower Mix to see the clip's
 own alpha again.
 
+**The preview and the output show different cloth.** From v0.1.2 they shouldn't. Resolume draws
+the same moment again for the preview, the output and a thumbnail, and each of those draws used
+to weave a cloth of its own. If you still see it, it's a bug worth reporting, with the host and
+version.
+
+**A preset's Thread Aspect does nothing.** Picks is set above 0. Thread Aspect only works with
+Picks on Auto, and the presets leave Picks alone.
+
+**Resolume stalls for a moment when you add the effect.** From v0.1.2 it shouldn't: creating the
+effect used to start a shell command, a few milliseconds' work, and now takes microseconds. (The
+very first one inside Resolume also writes the bundled presets, once.)
+
 **SW Jacquard isn't in the effects browser.** Check the folder under Installing, and that
 Resolume was restarted.
 
@@ -297,7 +377,15 @@ Windows  %LOCALAPPDATA%\jacquard\logs\jacquard.YYYY-MM-DD.log
 ```
 
 It records the GL vendor, renderer and version at load, which shader failed if one did, and any
-buffer the plugin couldn't allocate.
+buffer the plugin couldn't allocate. From v0.1.2 the folder and the file are made with the first
+line logged, when the plugin first sets up its graphics, not when Resolume creates it (inside
+Resolume the preset install can write the first line), and on macOS an apostrophe in the folder's
+path no longer stops the log being written.
+
+Before v0.1.2, a host that left a pixel-upload buffer bound made every frame fail, so the effect
+showed nothing, and a blend the host left on garbled the cloth. From v0.1.2 the plugin sets its
+own drawing state for its passes and gives Resolume's back afterwards, so Resolume's blend and
+upload settings no longer change the picture.
 
 ---
 
@@ -318,17 +406,21 @@ buffer the plugin couldn't allocate.
 - **The look is judged by eye**, on Resolume's bundled demo clips through the harness. The
   harness proves the constraints, the structures and that each control moves the picture; nothing
   measures how woven it looks, beyond the distance check on the test card.
-- **Never loaded into Resolume on macOS.** Everything numeric was compiled, rendered and measured
-  offline against the real plugin class in a headless CGL context, plus an `oxbow` load.
+- **In Resolume, only driven through Arena's REST API.** On macOS, v0.1.2 loads in Arena 7.29
+  and its six presets are listed, recalled exactly and drawn as stills on a test picture; nobody
+  has watched it moving in Arena's window. Everything numeric was compiled, rendered and measured
+  offline against the real plugin class in a headless CGL context, plus an `oxbow` load, so the
+  v0.1.2 fixes are proven by the harness, not in Resolume. v0.1.2 on Windows: WINDOWS_PENDING.
 - **Never seen on camera footage**, only on Resolume's bundled CG loops.
 - **On a Mac I've only run it on Apple silicon** (an M4 Max, and CI's macOS runner), although
   the macOS build contains an Intel slice. On Windows, see the note at the top of this guide.
-- **No presets** and no OpenFX version.
+- **No Preset control**: the six presets are only in Resolume's own menu. No OpenFX version.
 - **There's a browser demo** at [jacquard-demo.stoatworks-labs.com](https://jacquard-demo.stoatworks-labs.com/).
   It's a port to a web page, not the plugin: the shaders are the plugin's own, run in WebGL2,
   but the CPU half (the k-means that dyes the shuttles and the loom's row programme) is a hand
   port to JavaScript that only a reader checks. It was compared with the C++ at v0.1.0 and again
-  at v0.1.1 and wove the same cloth; the page lists what it doesn't reproduce.
+  at v0.1.1 and wove the same cloth; from v0.1.2 it also draws the last weave again when it
+  redraws the same moment, as the plugin does. The page lists what it doesn't reproduce.
 
 ---
 
