@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<Preset name="Coarse Cloth" uniqueId="JQ01" className="SW Jacquard">
+  <versionInfo name="Resolume Arena" majorVersion="7" minorVersion="29" microVersion="0" revision="33052"/>
+  <RenderPass name="SW Jacquard" type="DryWetEffect" uniqueTypeId="JQ01" uniqueId="6570584707489" baseType="DryWetEffect">
+    <Params name="Params">
+    </Params>
+    <RenderPass name="SW Jacquard" type="FFGLEffect" uniqueTypeId="JQ01" uniqueId="7358781557958" baseType="Effect" dwType="Effect">
+      <Params name="Params">
+        <ParamRange name="Ends" T="DOUBLE" default="160" value="48">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Thread Aspect" T="DOUBLE" default="0.5" value="0.5">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Max Float" T="DOUBLE" default="10" value="10">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Warp Colour" T="DOUBLE" default="0.07999999821186066" value="0.08">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Warp_Green" T="DOUBLE" default="0.07000000029802322" value="0.07">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Warp_Blue" T="DOUBLE" default="0.07000000029802322" value="0.07">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Shuttles" T="DOUBLE" default="6" value="6">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamChoice name="Palette" T="FLOAT" default="0" value="0" storeChoices="0"/>
+        <ParamChoice name="Structure" T="FLOAT" default="0" value="0" storeChoices="0"/>
+        <ParamRange name="Thread Shading" T="DOUBLE" default="1" value="1">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+      </Params>
+      <FFGLPlugin name="FFGLPlugin" uniqueId="JQ01"/>
+    </RenderPass>
+  </RenderPass>
+</Preset>

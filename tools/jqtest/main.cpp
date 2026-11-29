@@ -22,6 +22,13 @@
 		jqtest --resize                 a resize mid-run keeps the shuttles and the
 		                                loom's memory
 		jqtest --alpha                  the cloth is opaque over a clip with alpha
+		jqtest --readback               a repeat draw of an instant (Resolume's
+		                                preview, output, thumbnails) weaves
+		                                nothing and draws what one draw would
+		jqtest --glstate                the host's GL state comes back as it was,
+		                                and none of it reaches the passes
+		jqtest --construct              a constructor takes microseconds and
+		                                touches no file
 		jqtest --negative               every check above can FAIL
 		jqtest --bench                  the render cost, and the CPU encoder's share
 		jqtest --dump-shaders DIR       the exact GLSL the plugin compiles
@@ -32,6 +39,10 @@
 	JQTEST_RENDERER=software asks for Apple's software renderer, which is what
 	CI's macOS runner has. AGENTS.md has one line per check on where each
 	tolerance comes from.
+
+	`--repeat N` draws every frame N times at the same host time, the way
+	Resolume draws its preview, its output and its thumbnails; `--host-ms`
+	sends the host time in milliseconds, as Resolume does, not seconds.
 
 	`--script` is a plain text file of `frame  Parameter Name  value` lines,
 	the fleet's format. Sliders ramp between cues; options, booleans, integers
@@ -44,6 +55,7 @@
 */
 
 #include "Controls.h"
+#include "Diag.h"
 #include "Encoder.h"
 #include "Jacquard.h"
 #include "Loom.h"
@@ -53,6 +65,7 @@
 
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
+#include <sys/stat.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -77,6 +90,12 @@ using namespace jacquard;
 
 namespace
 {
+/// Every frame drawn this many times at the same host time (`--repeat N`),
+/// and the unit the host time is sent in: 1 for seconds, 1000 for
+/// milliseconds (`--host-ms`, as Resolume sends it).
+int gRepeat      = 1;
+double gHostUnit = 1.0;
+
 //---------------------------------------------------------------------------
 // A PNG writer. zlib ships with the OS, so this is a few chunk headers and a
 // CRC rather than a dependency.
@@ -502,6 +521,19 @@ struct Session
 	int width  = 0;
 	int height = 0;
 
+	/// Each renderAt draws the frame this many times at one host time, and
+	/// sends that time in this unit; or sends none at all, as a host that
+	/// never calls SetTime does.
+	int repeat      = gRepeat;
+	double hostUnit = gHostUnit;
+	bool sendTime   = true;
+
+	/// Run around each ProcessOpenGL, after the output is bound and cleared:
+	/// `--glstate` dirties the host's state in one and reads it in the other,
+	/// and `--readback` reads every draw's picture.
+	std::function< void() > beforeProcess;
+	std::function< void() > afterProcess;
+
 	GLuint sourceTexture = 0;
 	GLuint outputTexture = 0;
 	GLuint outputFBO     = 0;
@@ -564,16 +596,27 @@ struct Session
 
 	bool renderAt( int frame )
 	{
-		//Nothing in this plugin reads the clock; it is set anyway, the way a
-		//host sets it, so a future dependence on it would not go unseen.
-		plugin.SetTime( static_cast< double >( frame ) / 60.0 );
-		glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
-		glViewport( 0, 0, width, height );
-		glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
-		glClear( GL_COLOR_BUFFER_BIT );
-		const bool ok = plugin.ProcessOpenGL( &process ) == FF_SUCCESS;
-		if( !ok )
-			std::fprintf( stderr, "ProcessOpenGL failed on frame %d\n", frame );
+		//The cloth reads no clock; the time is what tells a repeat draw of an
+		//instant from a new one, so it is sent the way a host sends it, once
+		//before every draw, the same for every draw of the instant.
+		bool ok = true;
+		for( int draw = 0; draw < std::max( 1, repeat ); ++draw )
+		{
+			if( sendTime )
+				plugin.SetTime( static_cast< double >( frame ) / 60.0 * hostUnit );
+			glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
+			glViewport( 0, 0, width, height );
+			glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+			glClear( GL_COLOR_BUFFER_BIT );
+			if( beforeProcess )
+				beforeProcess();
+			const bool drew = plugin.ProcessOpenGL( &process ) == FF_SUCCESS;
+			if( afterProcess )
+				afterProcess();
+			if( !drew )
+				std::fprintf( stderr, "ProcessOpenGL failed on frame %d\n", frame );
+			ok = ok && drew;
+		}
 		return ok;
 	}
 
@@ -1605,6 +1648,613 @@ int runTies( int width, int height, int perturb = 0, bool quiet = false )
 }
 
 //---------------------------------------------------------------------------
+// --readback
+//
+// Resolume draws each instant two or more times -- its preview, its output,
+// its thumbnails -- with SetTime repeating the same time. A weave is the
+// cells pass, a read-back that stalls the whole pipeline, the k-means and the
+// loom for every pick, and both of the cloth's memories (the k-means' warm
+// start, the loom's last cloth) step with it. So a draw whose host time has
+// not moved must weave nothing and draw what the one draw of that instant
+// drew. With the threads shaded and Max Float 10:
+//
+//   Resolume     16 frames of busy footage (a new random picture each frame,
+//                which the k-means cannot settle in one draw's iterations),
+//                each drawn 3 times, the time in milliseconds and again in
+//                seconds: 16 weaves, and all 48 draws byte-identical to the
+//                same frame drawn once (frames 14 and 15 must differ, or the
+//                comparison could see nothing)
+//   Zoom moved between two draws of an instant: no weave, and the picture
+//                is that frame drawn once at that Zoom
+//   Max Float moved between them: a weave
+//   another raster at the instant, the same grid (a thumbnail): no weave;
+//                another grid (4:3, Picks Auto): a weave
+//   a stopped clock, 20 draws at one time over a moving picture: the first,
+//                then 8 repeats, then every draw: 12 weaves
+//   a clock that goes back (0, 1, 2, 1, 0): 5 weaves
+//   a host that never sends a time, 4 frames drawn 3 times: 12 weaves
+//
+// The rest on the moving card. Negative control: every draw weaves, as
+// v0.1.1 did (where a busy frame drawn 3 times was a different cloth from
+// the frame drawn once on most of its pixels).
+//---------------------------------------------------------------------------
+int runReadback( int width, int height, int perturb = 0, bool quiet = false )
+{
+	const Settings settings = { { "Thread Shading", 1.0f }, { "Max Float", 10.0f } };
+	int failures            = 0;
+	auto report             = [ & ]( bool ok, const char* format, auto... args ) {
+		if( !ok )
+			++failures;
+		if( quiet )
+			return;
+		std::printf( format, args... );
+		std::printf( "  %s\n", verdict( ok ) );
+	};
+
+	//Resolume, in its unit and in the harness's.
+	constexpr int kFrames = 16;
+	auto footage          = [ & ]( int frame ) { return buildNoise( width, height, 1000u + static_cast< uint32_t >( frame ) ); };
+	for( const double unit : { 1000.0, 1.0 } )
+	{
+		std::vector< Image > once;
+		{
+			Session session;
+			session.repeat   = 1;
+			session.hostUnit = unit;
+			if( !prepare( session, settings, perturb, -1, width, height ) )
+				return failures + 1;
+			for( int frame = 0; frame < kFrames; ++frame )
+			{
+				if( !session.render( frame, footage( frame ) ) )
+					return failures + 1;
+				once.push_back( session.readBack() );
+			}
+			session.end();
+		}
+		int differing = 0, draws = 0, weaves = 0;
+		size_t worstPixels = 0;
+		{
+			Session session;
+			session.repeat   = 3;
+			session.hostUnit = unit;
+			if( !prepare( session, settings, perturb, -1, width, height ) )
+				return failures + 1;
+			int frame = 0;
+			session.afterProcess = [ & ] {
+				const Image drawn = session.readBack();
+				const Image& want = once[ static_cast< size_t >( frame ) ];
+				size_t pixels     = 0;
+				for( size_t i = 0; i < drawn.size(); i += 4 )
+					pixels += std::memcmp( &drawn[ i ], &want[ i ], 4 ) != 0;
+				differing += pixels > 0;
+				worstPixels = std::max( worstPixels, pixels );
+				++draws;
+			};
+			for( frame = 0; frame < kFrames; ++frame )
+				if( !session.render( frame, footage( frame ) ) )
+					return failures + 1;
+			session.afterProcess = nullptr;
+			weaves               = session.plugin.WeavesForTest();
+			session.end();
+		}
+		const bool control = once[ kFrames - 2 ] != once[ kFrames - 1 ];
+		report( weaves == kFrames && differing == 0 && control,
+		        "readback, %d frames of busy footage drawn 3 times each, host time in %s: %d weaves in %d draws (want %d); %d draws "
+		        "differ from the frame drawn once (at most %.1f%% of pixels); frames %d and %d differ: %s",
+		        kFrames, unit == 1000.0 ? "milliseconds" : "seconds", weaves, draws, kFrames, differing,
+		        100.0 * static_cast< double >( worstPixels ) / ( static_cast< double >( width ) * height ), kFrames - 2, kFrames - 1,
+		        control ? "yes" : "NO" );
+	}
+
+	//Controls moved between two draws of one instant, and other rasters.
+	{
+		Image zoomedOnce;
+		{
+			Session session;
+			session.repeat = 1;
+			if( !prepare( session, settings, perturb, -1, width, height ) )
+				return failures + 1;
+			for( int frame = 0; frame <= 6; ++frame )
+			{
+				if( frame == 6 )
+					set( session.plugin, "Zoom", 0.5f );
+				if( !session.render( frame, buildCard( width, height, frame ) ) )
+					return failures + 1;
+			}
+			zoomedOnce = session.readBack();
+			session.end();
+		}
+		Session session;
+		session.repeat = 1;
+		if( !prepare( session, settings, perturb, -1, width, height ) )
+			return failures + 1;
+		for( int frame = 0; frame < 6; ++frame )
+			if( !session.render( frame, buildCard( width, height, frame ) ) )
+				return failures + 1;
+		auto drawAgain = [ & ]( int frame ) {
+			const int before = session.plugin.WeavesForTest();
+			session.render( frame, buildCard( session.width, session.height, frame ) );
+			return session.plugin.WeavesForTest() - before;
+		};
+		drawAgain( 6 );
+		set( session.plugin, "Zoom", 0.5f );
+		const int zoomWeaves  = drawAgain( 6 );
+		const bool zoomSame   = session.readBack() == zoomedOnce;
+		set( session.plugin, "Zoom", 0.0f );
+		drawAgain( 7 );
+		set( session.plugin, "Max Float", 8.0f );
+		const int floatWeaves = drawAgain( 7 );
+		report( zoomWeaves == 0 && zoomSame,
+		        "readback, Zoom moved between two draws of an instant: %d weaves (want 0); the picture is the frame drawn once at that "
+		        "Zoom: %s",
+		        zoomWeaves, zoomSame ? "yes" : "NO" );
+		report( floatWeaves == 1, "readback, Max Float moved between two draws of an instant: %d weaves (want 1)", floatWeaves );
+
+		const int otherW = width == 320 ? 480 : 320, otherH = width == 320 ? 270 : 180;
+		drawAgain( 8 );
+		session.resize( otherW, otherH );
+		const int sameGrid  = drawAgain( 8 );
+		session.resize( otherH * 4 / 3, otherH );
+		const int otherGrid = drawAgain( 8 );
+		report( sameGrid == 0 && otherGrid == 1,
+		        "readback, the instant again at %dx%d (the same grid): %d weaves (want 0); at %dx%d (another grid): %d (want 1)", otherW,
+		        otherH, sameGrid, otherH * 4 / 3, otherH, otherGrid );
+		session.end();
+	}
+
+	//Clocks that are not Resolume's.
+	auto weavesOver = [ & ]( const std::vector< int >& times, bool sendTime, int repeat ) {
+		Session session;
+		session.repeat   = repeat;
+		session.sendTime = sendTime;
+		if( !prepare( session, settings, perturb, -1, width, height ) )
+			return -1;
+		for( size_t k = 0; k < times.size(); ++k )
+			if( !session.render( times[ k ], buildCard( width, height, static_cast< int >( k ) ) ) )
+				return -1;
+		const int weaves = session.plugin.WeavesForTest();
+		session.end();
+		return weaves;
+	};
+	const int stopped = weavesOver( std::vector< int >( 20, 0 ), true, 1 );
+	report( stopped == 12, "readback, a stopped clock, 20 draws at one host time over a moving picture: %d weaves (want 12: the first, "
+	                       "then %d repeats, then every draw)",
+	        stopped, Jacquard::kMaxRepeats );
+	const int back = weavesOver( { 0, 1, 2, 1, 0 }, true, 1 );
+	report( back == 5, "readback, a clock that goes back (0, 1, 2, 1, 0): %d weaves (want 5)", back );
+	const int untimed = weavesOver( { 0, 1, 2, 3 }, false, 3 );
+	report( untimed == 12, "readback, a host that never sends a time, 4 frames drawn 3 times: %d weaves (want 12)", untimed );
+
+	if( !quiet )
+		std::printf( "%s\n", failures == 0 ? "readback: a repeat draw of an instant weaves nothing and draws what one draw would"
+		                                   : "readback: FAILURES" );
+	return failures;
+}
+
+//---------------------------------------------------------------------------
+// --glstate
+//
+// A host keeps its own GL state across a plugin call and draws the rest of
+// the composition with what it finds. So before every ProcessOpenGL, every
+// piece of state the passes touch is set to something that is NOT its
+// default -- blending on and additive, a depth test, a scissor round a
+// quarter of the frame, culling everything, texture unit 3 active with a
+// texture on each of units 0 to 3, a program, a vertex array, an array
+// buffer, pixel pack and unpack buffers, pack and unpack alignments, pack and
+// unpack row lengths, a clear colour, a read framebuffer that is not the
+// draw one -- and read back after it. Every item must come back as it was
+// set, on every draw, and the picture must be identical, byte for byte, to
+// the same frames drawn from a clean state: what the host left on must not
+// reach the passes. The moving card with the threads shaded, and Ends 157
+// on the first frame (an odd width, so the lift's rows are not a multiple of
+// four bytes) before 160, so the buffers are allocated twice under it.
+// Then InitGL and DeInitGL, each with all of it dirty.
+//---------------------------------------------------------------------------
+struct GlProbe
+{
+	GLuint textures[ 4 ] = {};
+	GLuint program = 0, vao = 0, arrayBuffer = 0, packBuffer = 0, unpackBuffer = 0;
+	GLuint readTexture = 0, readFBO = 0;
+	int width = 0, height = 0;
+	GLuint drawFBO = 0;
+
+	void make()
+	{
+		const unsigned char texel[ 4 ] = { 10, 20, 30, 40 };
+		for( GLuint& t : textures )
+			t = makeTexture( 1, 1, GL_RGBA8, GL_UNSIGNED_BYTE, texel );
+
+		const char* vertex   = "#version 410 core\nlayout( location = 0 ) in vec4 p;\nvoid main() { gl_Position = p; }\n";
+		const char* fragment = "#version 410 core\nout vec4 c;\nvoid main() { c = vec4( 1.0 ); }\n";
+		const GLuint vs      = glCreateShader( GL_VERTEX_SHADER );
+		const GLuint fs      = glCreateShader( GL_FRAGMENT_SHADER );
+		glShaderSource( vs, 1, &vertex, nullptr );
+		glShaderSource( fs, 1, &fragment, nullptr );
+		glCompileShader( vs );
+		glCompileShader( fs );
+		program = glCreateProgram();
+		glAttachShader( program, vs );
+		glAttachShader( program, fs );
+		glLinkProgram( program );
+		glDeleteShader( vs );
+		glDeleteShader( fs );
+
+		glGenVertexArrays( 1, &vao );
+		GLuint buffers[ 3 ] = {};
+		glGenBuffers( 3, buffers );
+		arrayBuffer  = buffers[ 0 ];
+		packBuffer   = buffers[ 1 ];
+		unpackBuffer = buffers[ 2 ];
+		for( GLuint b : buffers )
+		{
+			glBindBuffer( GL_COPY_WRITE_BUFFER, b );
+			glBufferData( GL_COPY_WRITE_BUFFER, 64, nullptr, GL_STATIC_DRAW );
+		}
+		glBindBuffer( GL_COPY_WRITE_BUFFER, 0 );
+
+		readTexture = makeTexture( 1, 1, GL_RGBA8, GL_UNSIGNED_BYTE, texel );
+		readFBO     = makeFramebuffer( readTexture );
+		glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+	}
+
+	void drop()
+	{
+		glDeleteTextures( 4, textures );
+		glDeleteProgram( program );
+		glDeleteVertexArrays( 1, &vao );
+		const GLuint buffers[ 3 ] = { arrayBuffer, packBuffer, unpackBuffer };
+		glDeleteBuffers( 3, buffers );
+		glDeleteFramebuffers( 1, &readFBO );
+		glDeleteTextures( 1, &readTexture );
+	}
+
+	/// Which state to leave dirty: what a host keeps bound between calls
+	/// (`kept`), what would change what a pass draws (`reaching`), and pixel
+	/// buffers with row lengths (`buffers`), which would change what the
+	/// read-back writes and an upload reads.
+	bool kept = true, reaching = true, buffers = true;
+
+	/// What a host might have left: none of it the default.
+	void dirty() const
+	{
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, drawFBO );
+		glViewport( 0, 0, width, height );//the host's viewport is its output
+		if( kept )
+		{
+			glBindFramebuffer( GL_READ_FRAMEBUFFER, readFBO );
+			glClearColor( 0.25f, 0.5f, 0.75f, 1.0f );
+			for( int u = 0; u < 4; ++u )
+			{
+				glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+				glBindTexture( GL_TEXTURE_2D, textures[ u ] );
+			}
+			glActiveTexture( GL_TEXTURE3 );
+			glUseProgram( program );
+			glBindVertexArray( vao );
+			glBindBuffer( GL_ARRAY_BUFFER, arrayBuffer );
+			glPixelStorei( GL_PACK_ALIGNMENT, 2 );
+			glPixelStorei( GL_UNPACK_ALIGNMENT, 8 );
+		}
+		if( reaching )
+		{
+			glEnable( GL_BLEND );
+			glBlendFunc( GL_ONE, GL_ONE );
+			glEnable( GL_DEPTH_TEST );
+			glEnable( GL_SCISSOR_TEST );
+			glScissor( 0, 0, width / 2, height / 2 );
+			glEnable( GL_CULL_FACE );
+			glCullFace( GL_FRONT_AND_BACK );
+		}
+		if( buffers )
+		{
+			glBindBuffer( GL_PIXEL_PACK_BUFFER, packBuffer );
+			glBindBuffer( GL_PIXEL_UNPACK_BUFFER, unpackBuffer );
+			glPixelStorei( GL_PACK_ROW_LENGTH, 3 );
+			glPixelStorei( GL_UNPACK_ROW_LENGTH, 3 );
+		}
+	}
+
+	/// Each item that did not come back as `dirty` left it (or as `clean`
+	/// left it, for what this pass did not dirty).
+	std::vector< std::string > changed() const
+	{
+		std::vector< std::string > out;
+		auto integer = [ & ]( const char* name, GLenum what, GLint want ) {
+			GLint v = 0;
+			glGetIntegerv( what, &v );
+			if( v != want )
+				out.push_back( std::string( name ) + " " + std::to_string( want ) + " -> " + std::to_string( v ) );
+		};
+		auto enabled = [ & ]( const char* name, GLenum cap, bool want ) {
+			if( ( glIsEnabled( cap ) == GL_TRUE ) != want )
+				out.push_back( std::string( name ) + ( want ? " on -> off" : " off -> on" ) );
+		};
+		auto id = []( GLuint object, bool dirtied ) { return dirtied ? static_cast< GLint >( object ) : 0; };
+
+		GLint viewport[ 4 ] = {};
+		glGetIntegerv( GL_VIEWPORT, viewport );
+		if( viewport[ 0 ] != 0 || viewport[ 1 ] != 0 || viewport[ 2 ] != width || viewport[ 3 ] != height )
+			out.push_back( "viewport" );
+		GLfloat clear[ 4 ] = {};
+		glGetFloatv( GL_COLOR_CLEAR_VALUE, clear );
+		const GLfloat wantClear[ 4 ] = { kept ? 0.25f : 0.0f, kept ? 0.5f : 0.0f, kept ? 0.75f : 0.0f, kept ? 1.0f : 0.0f };
+		if( std::memcmp( clear, wantClear, sizeof( clear ) ) != 0 )
+			out.push_back( "clear colour" );
+		integer( "active texture", GL_ACTIVE_TEXTURE, kept ? GL_TEXTURE3 : GL_TEXTURE0 );
+		for( int u = 0; u < 4; ++u )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+			const std::string name = "texture on unit " + std::to_string( u );
+			integer( name.c_str(), GL_TEXTURE_BINDING_2D, id( textures[ u ], kept ) );
+		}
+		glActiveTexture( kept ? GL_TEXTURE3 : GL_TEXTURE0 );
+		integer( "program", GL_CURRENT_PROGRAM, id( program, kept ) );
+		integer( "vertex array", GL_VERTEX_ARRAY_BINDING, id( vao, kept ) );
+		integer( "array buffer", GL_ARRAY_BUFFER_BINDING, id( arrayBuffer, kept ) );
+		integer( "pack alignment", GL_PACK_ALIGNMENT, kept ? 2 : 4 );
+		integer( "unpack alignment", GL_UNPACK_ALIGNMENT, kept ? 8 : 4 );
+		integer( "draw framebuffer", GL_DRAW_FRAMEBUFFER_BINDING, static_cast< GLint >( drawFBO ) );
+		integer( "read framebuffer", GL_READ_FRAMEBUFFER_BINDING, static_cast< GLint >( kept ? readFBO : drawFBO ) );
+
+		enabled( "blend", GL_BLEND, reaching );
+		integer( "blend src", GL_BLEND_SRC_RGB, GL_ONE );
+		integer( "blend dst", GL_BLEND_DST_RGB, reaching ? GL_ONE : GL_ZERO );
+		enabled( "depth test", GL_DEPTH_TEST, reaching );
+		enabled( "scissor test", GL_SCISSOR_TEST, reaching );
+		if( reaching )
+		{
+			GLint scissor[ 4 ] = {};
+			glGetIntegerv( GL_SCISSOR_BOX, scissor );
+			if( scissor[ 0 ] != 0 || scissor[ 1 ] != 0 || scissor[ 2 ] != width / 2 || scissor[ 3 ] != height / 2 )
+				out.push_back( "scissor box" );
+		}
+		enabled( "cull face", GL_CULL_FACE, reaching );
+		integer( "cull mode", GL_CULL_FACE_MODE, reaching ? GL_FRONT_AND_BACK : GL_BACK );
+		integer( "pack buffer", GL_PIXEL_PACK_BUFFER_BINDING, id( packBuffer, buffers ) );
+		integer( "unpack buffer", GL_PIXEL_UNPACK_BUFFER_BINDING, id( unpackBuffer, buffers ) );
+		integer( "pack row length", GL_PACK_ROW_LENGTH, buffers ? 3 : 0 );
+		integer( "unpack row length", GL_UNPACK_ROW_LENGTH, buffers ? 3 : 0 );
+		return out;
+	}
+
+	/// Back to GL's defaults, so the harness's own uploads and reads work.
+	static void clean()
+	{
+		for( int u = 3; u >= 0; --u )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+			glBindTexture( GL_TEXTURE_2D, 0 );
+		}
+		glUseProgram( 0 );
+		glBindVertexArray( 0 );
+		glBindBuffer( GL_ARRAY_BUFFER, 0 );
+		glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+		glPixelStorei( GL_PACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_PACK_ROW_LENGTH, 0 );
+		glPixelStorei( GL_UNPACK_ROW_LENGTH, 0 );
+		glDisable( GL_BLEND );
+		glBlendFunc( GL_ONE, GL_ZERO );
+		glDisable( GL_DEPTH_TEST );
+		glDisable( GL_SCISSOR_TEST );
+		glDisable( GL_CULL_FACE );
+		glCullFace( GL_BACK );
+		glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+		glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+	}
+};
+
+int runGlState( int width, int height, bool quiet = false )
+{
+	const Settings settings = { { "Thread Shading", 1.0f }, { "Ends", 157.0f } };
+	constexpr int kFrames   = 4;
+	//Frame 0 at 157 ends, the rest at 160: two allocations of every buffer.
+	auto drawAll = [ & ]( Session& session ) {
+		int failed = 0;
+		for( int frame = 0; frame < kFrames; ++frame )
+		{
+			if( frame == 1 )
+				set( session.plugin, "Ends", 160.0f );
+			if( !session.render( frame, buildCard( width, height, frame ) ) )
+				++failed;
+		}
+		return failed;
+	};
+
+	Image clean;
+	{
+		Session session;
+		if( !prepare( session, settings, 0, -1, width, height ) )
+			return 1;
+		drawAll( session );
+		clean = session.readBack();
+		session.end();
+	}
+
+	struct Pass
+	{
+		const char* name;
+		bool kept, reaching, buffers;
+	};
+	const Pass passes[] = {
+		{ "what a host keeps bound (textures, units, program, arrays, alignments, clear colour, read framebuffer)", true, false, false },
+		{ "what would change the passes (blend, depth, scissor, cull)", false, true, false },
+		{ "what would change the read-back and the upload (pack and unpack buffers, row lengths)", false, false, true },
+		{ "all of it at once", true, true, true },
+	};
+
+	int failures = 0;
+	for( const Pass& pass : passes )
+	{
+		std::vector< std::string > firstChanged;
+		int drawsChanged = 0, framesFailed = 0;
+		Image dirty;
+		{
+			Session session;
+			if( !prepare( session, settings, 0, -1, width, height ) )
+				return 1;
+			GlProbe probe;
+			probe.make();
+			probe.width    = width;
+			probe.height   = height;
+			probe.drawFBO  = session.outputFBO;
+			probe.kept     = pass.kept;
+			probe.reaching = pass.reaching;
+			probe.buffers  = pass.buffers;
+			GlProbe::clean();//as the previous draw's afterProcess would have
+			session.beforeProcess = [ & ] { probe.dirty(); };
+			session.afterProcess  = [ & ] {
+				const std::vector< std::string > changed = probe.changed();
+				if( !changed.empty() )
+				{
+					++drawsChanged;
+					if( firstChanged.empty() )
+						firstChanged = changed;
+				}
+				GlProbe::clean();
+			};
+			framesFailed          = drawAll( session );
+			session.beforeProcess = nullptr;
+			session.afterProcess  = nullptr;
+			dirty                 = session.readBack();
+			probe.drop();
+			session.end();
+		}
+
+		size_t differing = 0;
+		for( size_t i = 0; i < clean.size(); ++i )
+			if( clean[ i ] != dirty[ i ] )
+				++differing;
+
+		const int draws      = kFrames * std::max( 1, gRepeat );
+		const bool stateOk   = drawsChanged == 0;
+		const bool pictureOk = differing == 0 && framesFailed == 0;
+		failures += !stateOk + !pictureOk;
+		if( !quiet )
+		{
+			std::printf( "glstate, %s:\n", pass.name );
+			std::printf( "  %d of %d draws gave the host back changed state  %s\n", drawsChanged, draws, verdict( stateOk ) );
+			for( const std::string& item : firstChanged )
+				std::printf( "      %s\n", item.c_str() );
+			std::printf( "  against a clean state, %zu of %zu bytes differ, %d frames failed  %s\n", differing, clean.size(), framesFailed,
+			             verdict( pictureOk ) );
+		}
+	}
+
+	//InitGL and DeInitGL, with everything dirty: compiling the shaders and
+	//making the quad (whose scopes bind a vertex array and an array buffer)
+	//must leave the host's state as it was, and so must releasing them.
+	{
+		Jacquard plugin;
+		GlProbe probe;
+		probe.make();
+		probe.width  = width;
+		probe.height = height;
+		GlProbe::clean();
+		probe.drawFBO = 0;
+		probe.dirty();
+		FFGLViewportStruct viewport = {};
+		viewport.width              = static_cast< FFUInt32 >( width );
+		viewport.height             = static_cast< FFUInt32 >( height );
+		const bool initialised      = plugin.InitGL( &viewport ) == FF_SUCCESS;
+		const std::vector< std::string > afterInit = probe.changed();
+		GlProbe::clean();
+		probe.dirty();
+		if( initialised )
+			plugin.DeInitGL();
+		const std::vector< std::string > afterDeInit = probe.changed();
+		GlProbe::clean();
+		probe.drop();
+		const bool initOk   = initialised && afterInit.empty();
+		const bool deInitOk = afterDeInit.empty();
+		failures += !initOk + !deInitOk;
+		if( !quiet )
+		{
+			std::printf( "glstate, InitGL with all of it at once: %zu items changed%s  %s\n", afterInit.size(),
+			             initialised ? "" : ", and it failed", verdict( initOk ) );
+			for( const std::string& item : afterInit )
+				std::printf( "      %s\n", item.c_str() );
+			std::printf( "glstate, DeInitGL with all of it at once: %zu items changed  %s\n", afterDeInit.size(), verdict( deInitOk ) );
+			for( const std::string& item : afterDeInit )
+				std::printf( "      %s\n", item.c_str() );
+		}
+	}
+
+	if( !quiet )
+		std::printf( "%s\n", failures == 0 ? "glstate: the host's state comes back as it was, and none of it reaches the passes"
+		                                   : "glstate: FAILURES" );
+	return failures;
+}
+
+//---------------------------------------------------------------------------
+// --construct
+//
+// A constructor must take microseconds. Arena 7.29 deinitialises one
+// instance on another thread while it constructs the next, and the SDK's
+// prototype can be deleted mid-instantiateGL behind a slow constructor. The
+// first construction in a process used to open the log: fork a shell for
+// `mkdir -p '<folder>'` -- milliseconds, and broken outright by a quote in the
+// path -- and write a line.
+//
+// Run first in its own process (main does so), with JACQUARD_LOG_DIR naming
+// a folder that does not exist yet (main makes one with a quote in its name
+// unless it is set): 50 constructions, the first under a millisecond, no
+// folder made by any of them, and after InitGL a log in that folder that
+// says the plugin loaded.
+//---------------------------------------------------------------------------
+int runConstruct( int width, int height )
+{
+	const char* const dir    = std::getenv( "JACQUARD_LOG_DIR" );
+	const std::string folder = dir != nullptr ? dir : "";
+	struct stat info {};
+	if( folder.empty() || ::stat( folder.c_str(), &info ) == 0 )
+	{
+		std::printf( "construct: needs JACQUARD_LOG_DIR naming a folder that does not exist yet (main does this)\n" );
+		return 1;
+	}
+
+	const int count = 50;
+	double first = 0.0, slowest = 0.0;
+	std::vector< Jacquard* > made;
+	for( int i = 0; i < count; ++i )
+	{
+		const auto start = std::chrono::steady_clock::now();
+		made.push_back( new Jacquard() );
+		const double us = std::chrono::duration< double, std::micro >( std::chrono::steady_clock::now() - start ).count();
+		if( i == 0 )
+			first = us;
+		slowest = std::max( slowest, us );
+	}
+	const bool noFolder = ::stat( folder.c_str(), &info ) != 0;
+
+	FFGLViewportStruct viewport = {};
+	viewport.width              = static_cast< FFUInt32 >( width );
+	viewport.height             = static_cast< FFUInt32 >( height );
+	const bool initialised      = made[ 0 ]->InitGL( &viewport ) == FF_SUCCESS;
+	if( initialised )
+		made[ 0 ]->DeInitGL();
+	for( Jacquard* j : made )
+		delete j;
+
+	std::ifstream log( diag::logPath() );
+	std::string line;
+	bool loaded = false;
+	while( std::getline( log, line ) )
+		loaded = loaded || line.find( "plugin loaded" ) != std::string::npos;
+
+	const bool fast = first < 1000.0;
+	const bool ok   = fast && noFolder && initialised && loaded;
+	std::printf( "construct: %d instances, the first %.0f us (under 1000), the slowest %.0f us  %s\n", count, first, slowest,
+	             verdict( fast ) );
+	std::printf( "construct: no log folder made by a constructor  %s\n", verdict( noFolder ) );
+	std::printf( "construct: after InitGL the log is in %s and says the plugin loaded: %s  %s\n", folder.c_str(), loaded ? "yes" : "no",
+	             verdict( loaded && initialised ) );
+	std::printf( "%s\n", ok ? "construct: a constructor takes microseconds and touches no file" : "construct: FAILURES" );
+	return ok ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
 // --negative
 //
 // A check that cannot fail is not a check. Each of these perturbs the MODEL
@@ -1628,6 +2278,7 @@ int runNegative( int width, int height )
 		{ "resize with a loom that forgets on a resize     ", runResize( width, height, weave::kPerturbColdResize, true ) },
 		{ "alpha with a cloth that takes the clip's alpha  ", runAlpha( width, height, weave::kPerturbAlphaThrough, true ) },
 		{ "ties with v0.1.0's ties (discount, first step)  ", runTies( width, height, weave::kPerturbTies010, true ) },
+		{ "readback with every draw weaving (v0.1.1)       ", runReadback( width, height, weave::kPerturbWeavePerDraw, true ) },
 	};
 	int failures = 0;
 	for( const Control& c : controls )
@@ -1700,7 +2351,10 @@ BenchResult benchAt( const std::vector< std::string >& settings, int width, int 
 		const Image flipped = flipRows( buildCard( width, height, i * 5 ), width, height );
 		textures[ i ]       = makeTexture( width, height, GL_RGBA8, GL_UNSIGNED_BYTE, flipped.data() );
 	}
-	auto renderCard = [ & ]( int frame ) {
+	//The CPU half of every draw, a repeat's (none) included.
+	double cpu            = 0.0;
+	session.afterProcess  = [ & ] { cpu += session.plugin.CpuMillisecondsForTest(); };
+	auto renderCard       = [ & ]( int frame ) {
 		session.inputStruct.Handle = textures[ frame % kCards ];
 		session.renderAt( frame );
 	};
@@ -1714,13 +2368,10 @@ BenchResult benchAt( const std::vector< std::string >& settings, int width, int 
 	double best = 1e9, bestCpu = 0.0;
 	for( int run = 0; run < 3; ++run )
 	{
-		double cpu       = 0.0;
+		cpu              = 0.0;
 		const auto start = std::chrono::steady_clock::now();
 		for( int frame = 0; frame < frames; ++frame )
-		{
 			renderCard( 10 + run * frames + frame );
-			cpu += session.plugin.CpuMillisecondsForTest();
-		}
 		glFinish();
 		const double ms = std::chrono::duration< double, std::milli >( std::chrono::steady_clock::now() - start ).count() / frames;
 		if( ms < best )
@@ -1734,6 +2385,7 @@ BenchResult benchAt( const std::vector< std::string >& settings, int width, int 
 	result.ends  = session.plugin.ClothForTest().ends;
 	result.picks = session.plugin.ClothForTest().picks;
 
+	session.afterProcess       = nullptr;
 	session.inputStruct.Handle = session.sourceTexture;
 	glDeleteTextures( kCards, textures );
 	session.end();
@@ -1755,7 +2407,9 @@ int runBench( const std::vector< std::string >& settings, int frames )
 	};
 	const Grid grids[] = { { "defaults (160 ends)", {} }, { "largest grid (320 ends)", { "Ends=320" } } };
 
-	std::printf( "%d frames each, best of three runs, after a 10-frame warm-up, glFinish both sides.\n\n", frames );
+	std::printf( "%d frames each, each drawn %d time(s) at one host time (--repeat), best of three runs, after a 10-frame warm-up,\n"
+	             "glFinish both sides. The figures are per frame, all its draws together.\n\n",
+	             frames, std::max( 1, gRepeat ) );
 	std::printf( "grid                      resolution   crossings    ms/frame   of which CPU   %% of a 60fps frame\n" );
 	for( const Grid& grid : grids )
 		for( const Size& size : sizes )
@@ -1887,7 +2541,8 @@ void usage()
 		"  --size WxH          raster (default 1280x720)\n"
 		"  --frames N          frames to render before reading back (default 4)\n"
 		"  --source S          card (default), noise, grey, halves (red | blue),\n"
-		"                      figures, disc (bright shapes on black: --ties' grounds)\n"
+		"                      figures, disc (bright shapes on black: --ties' grounds),\n"
+		"                      footage (a new random picture every frame: --readback's)\n"
 		"  --set \"Name=V\"      set a parameter by its display name. Repeatable.\n"
 		"  --list              print every parameter, its kind, default and range, then exit\n"
 		"  --names             every name 16 characters or fewer, and unique\n"
@@ -1899,10 +2554,15 @@ void usage()
 		"  --distance          from a distance the cloth is the picture\n"
 		"  --resize            the shuttles and the loom's memory survive a change of raster\n"
 		"  --alpha             the cloth is opaque; Mix blends the whole RGBA\n"
+		"  --readback          a repeat draw of an instant weaves nothing and draws what one draw would\n"
+		"  --glstate           the host's GL state comes back as it was, and none of it reaches the passes\n"
+		"  --construct         a constructor takes microseconds and makes no folder (run alone or first)\n"
 		"  --ties              over a black ground the ties scatter, not line up down the ends\n"
 		"  --negative          every check above can fail\n"
 		"  --perturb BITS      run the checks against a perturbed model (Weave.h), verbosely\n"
 		"  --bench             time ProcessOpenGL at 720p, 1080p and 4K, default and largest grid\n"
+		"  --repeat N          draw every frame N times at the same host time, as Resolume does\n"
+		"  --host-ms           send the host time in milliseconds, as Resolume does (default seconds)\n"
 		"  --dump-shaders DIR  write the exact GLSL the plugin compiles\n"
 		"  --pipe              raw RGBA frames on stdin, raw RGBA frames on stdout\n"
 		"  --script PATH       parameter cues for --pipe: 'frame Name Value'; sliders ramp,\n"
@@ -1967,6 +2627,10 @@ int main( int argc, char** argv )
 		}
 		else if( argument == "--frames" && hasNext )
 			frames = std::atoi( argv[ ++i ] );
+		else if( argument == "--repeat" && hasNext )
+			gRepeat = std::max( 1, std::atoi( argv[ ++i ] ) );
+		else if( argument == "--host-ms" )
+			gHostUnit = 1000.0;
 		else if( argument == "--set" && hasNext )
 			settings.push_back( argv[ ++i ] );
 		else if( argument == "--list" )
@@ -1977,7 +2641,7 @@ int main( int argc, char** argv )
 			wantPipe = true;
 		else if( argument == "--optimal" || argument == "--floats" || argument == "--coverage" || argument == "--twill"
 		         || argument == "--shuttle" || argument == "--distance" || argument == "--resize" || argument == "--alpha" || argument == "--ties" || argument == "--negative"
-		         || argument == "--names" )
+		         || argument == "--names" || argument == "--readback" || argument == "--glstate" || argument == "--construct" )
 			checks.push_back( argument );
 		else
 		{
@@ -2016,6 +2680,30 @@ int main( int argc, char** argv )
 		for( const std::string& check : checks )
 			failures += check == "--optimal" ? runOptimal( perturb ) : runNames();
 		return failures == 0 ? 0 : 1;
+	}
+
+	//--construct times the first construction in the process, so it runs
+	//before any other check makes an instance, and it wants a log folder of
+	//its own: one that does not exist yet, with a quote in its name. Making
+	//it was the first constructor's job in the old plugin and is InitGL's
+	//now, and a shell-quoted mkdir fails on the quote.
+	std::string madeLogParent;
+	const auto construct = std::find( checks.begin(), checks.end(), "--construct" );
+	if( construct != checks.end() )
+	{
+		std::rotate( checks.begin(), construct, construct + 1 );
+		if( std::getenv( "JACQUARD_LOG_DIR" ) == nullptr )
+		{
+			const char* const tmp = std::getenv( "TMPDIR" );
+			std::string pattern   = std::string( tmp != nullptr && *tmp ? tmp : "/tmp" ) + "/jqtest-log-XXXXXX";
+			std::vector< char > buffer( pattern.begin(), pattern.end() );
+			buffer.push_back( '\0' );
+			if( mkdtemp( buffer.data() ) != nullptr )
+			{
+				madeLogParent = buffer.data();
+				setenv( "JACQUARD_LOG_DIR", ( madeLogParent + "/it's the log" ).c_str(), 1 );
+			}
+		}
 	}
 
 	CGLContextObj context = createContext();
@@ -2057,6 +2745,23 @@ int main( int argc, char** argv )
 				result = runAlpha( width, height, perturb );
 			else if( check == "--ties" )
 				result = runTies( width, height, perturb );
+			else if( check == "--readback" )
+				result = runReadback( width, height, perturb );
+			else if( check == "--glstate" )
+				result = runGlState( width, height );
+			else if( check == "--construct" )
+			{
+				result = runConstruct( width, height );
+				//The folder main made for it, and the log InitGL wrote there.
+				if( !madeLogParent.empty() )
+				{
+					const std::string path = diag::logPath();
+					if( !path.empty() )
+						::unlink( path.c_str() );
+					::rmdir( ( madeLogParent + "/it's the log" ).c_str() );
+					::rmdir( madeLogParent.c_str() );
+				}
+			}
 			else if( check == "--negative" )
 				result = runNegative( width, height );
 			failures += result;
@@ -2174,6 +2879,8 @@ int main( int argc, char** argv )
 		Image pixels;
 		if( sourceName == "noise" )
 			pixels = buildNoise( width, height, 17u );
+		else if( sourceName == "footage" )
+			pixels = buildNoise( width, height, 1000u + static_cast< uint32_t >( frame ) );
 		else if( sourceName == "figures" || sourceName == "disc" )
 			pixels = buildGround( width, height, sourceName == "disc" );
 		else if( sourceName == "grey" )

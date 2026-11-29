@@ -1,0 +1,104 @@
+{
+  "SW Jacquard": {
+    "kind": "effect",
+    "uid": "JQ01",
+    "keep": [
+      "Picks",
+      "Zoom",
+      "Mix",
+      "Opacity"
+    ],
+    "presets": [
+      {
+        "name": "Coarse Cloth",
+        "params": {
+          "Ends": 48,
+          "Thread Aspect": 0.5,
+          "Max Float": 10,
+          "Shuttles": 6,
+          "Palette": "Clip",
+          "Structure": "Auto by Tone",
+          "Thread Shading": 1.0,
+          "Warp Colour": 0.08,
+          "Warp_Green": 0.07,
+          "Warp_Blue": 0.07
+        }
+      },
+      {
+        "name": "Heritage Dyes",
+        "params": {
+          "Ends": 160,
+          "Thread Aspect": 0.5,
+          "Max Float": 10,
+          "Shuttles": 8,
+          "Palette": "Heritage Dyes",
+          "Structure": "Auto by Tone",
+          "Thread Shading": 1.0,
+          "Warp Colour": 0.08,
+          "Warp_Green": 0.07,
+          "Warp_Blue": 0.07
+        }
+      },
+      {
+        "name": "Steep Twill",
+        "params": {
+          "Ends": 120,
+          "Thread Aspect": 1.0,
+          "Max Float": 10,
+          "Shuttles": 6,
+          "Palette": "Clip",
+          "Structure": "Twill",
+          "Thread Shading": 1.0,
+          "Warp Colour": 0.08,
+          "Warp_Green": 0.07,
+          "Warp_Blue": 0.07
+        }
+      },
+      {
+        "name": "Satin Sheen",
+        "params": {
+          "Ends": 200,
+          "Thread Aspect": 0.5,
+          "Max Float": 10,
+          "Shuttles": 6,
+          "Palette": "Clip",
+          "Structure": "Satin",
+          "Thread Shading": 1.0,
+          "Warp Colour": 0.08,
+          "Warp_Green": 0.07,
+          "Warp_Blue": 0.07
+        }
+      },
+      {
+        "name": "Two Shuttles",
+        "params": {
+          "Ends": 96,
+          "Thread Aspect": 0.5,
+          "Max Float": 10,
+          "Shuttles": 2,
+          "Palette": "Clip",
+          "Structure": "Auto by Tone",
+          "Thread Shading": 1.0,
+          "Warp Colour": 0.08,
+          "Warp_Green": 0.07,
+          "Warp_Blue": 0.07
+        }
+      },
+      {
+        "name": "Tightly Tied",
+        "params": {
+          "Ends": 160,
+          "Thread Aspect": 0.5,
+          "Max Float": 2,
+          "Shuttles": 6,
+          "Palette": "Clip",
+          "Structure": "Auto by Tone",
+          "Thread Shading": 1.0,
+          "Warp Colour": 0.08,
+          "Warp_Green": 0.07,
+          "Warp_Blue": 0.07
+        }
+      }
+    ]
+  }
+}

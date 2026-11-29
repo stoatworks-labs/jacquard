@@ -42,6 +42,12 @@ public:
 	FFResult ProcessOpenGL( ProcessOpenGLStruct* pGL ) override;
 	FFResult DeInitGL() override;
 
+	/// Only to tell a repeat draw of an instant from a new one. Nothing about
+	/// the cloth runs on time, so the unit (Resolume's milliseconds, a
+	/// harness's seconds) never matters: a repeat is a step of exactly 0 in
+	/// either.
+	FFResult SetTime( double time ) override;
+
 	FFResult SetFloatParameter( unsigned int index, float value ) override;
 	float GetFloatParameter( unsigned int index ) override;
 
@@ -90,6 +96,22 @@ public:
 	{
 		return cpuMilliseconds;
 	}
+	/// Draws that wove (cells pass, read-back, palette, loom, lift upload),
+	/// and draws in all, since construction.
+	int WeavesForTest() const
+	{
+		return weaves;
+	}
+	int DrawsForTest() const
+	{
+		return draws;
+	}
+
+	/// A draw whose host time moved by less than this is a repeat of the
+	/// last instant (Resolume's preview, output and thumbnails).
+	static constexpr double kRepeatSeconds = 0.0005;
+	/// More repeats than this in a row is a host clock that has stopped.
+	static constexpr int kMaxRepeats = 8;
 
 	/// Everything the operator can reach, in the order Resolume shows them.
 	enum ParamID : FFUInt32
@@ -122,6 +144,26 @@ public:
 private:
 	void uploadLift();
 
+	/// Is this draw a repeat of the last instant? See Jacquard.cpp.
+	bool repeatDraw();
+
+	/// Everything a weave depends on besides the picture. A repeat draw
+	/// draws the last weave only while this is unchanged; a control that
+	/// moves at the same instant is woven.
+	struct WeaveKey
+	{
+		int ends = 0, picks = 0, maxFloat = 0, shuttles = 0, source = -1, mode = -1;
+		int perturb = 0, forcedStructure = -1;
+		float warp[ 3 ] = {};
+
+		bool operator==( const WeaveKey& o ) const
+		{
+			return ends == o.ends && picks == o.picks && maxFloat == o.maxFloat && shuttles == o.shuttles && source == o.source
+			       && mode == o.mode && perturb == o.perturb && forcedStructure == o.forcedStructure && warp[ 0 ] == o.warp[ 0 ]
+			       && warp[ 1 ] == o.warp[ 1 ] && warp[ 2 ] == o.warp[ 2 ];
+		}
+	};
+
 	ffglex::FFGLShader cellsShader;
 	ffglex::FFGLShader renderShader;
 	ffglex::FFGLScreenQuad quad;
@@ -144,6 +186,15 @@ private:
 	int perturb         = 0;
 	int forcedStructure = -1;
 	double cpuMilliseconds = 0.0;
+
+	//--- the repeat guard ----------------------------------------------------
+	bool hostTimeSeen       = false;///< SetTime has been called at all
+	bool lastDrawTimed      = false;///< the last draw that counted had a host time
+	double lastDrawHostTime = 0.0;
+	int repeatRun           = 0;
+	bool haveWeave          = false;///< the lift texture holds `wovenKey`'s weave
+	WeaveKey wovenKey;
+	int weaves = 0, draws = 0;
 
 	/// Zero-initialised: the About block's ids are never stored to, so
 	/// without this GetFloatParameter hands the host whatever was on the

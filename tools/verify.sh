@@ -34,6 +34,17 @@
 #                   --resize     the shuttles and the loom's memory survive
 #                   --alpha      the cloth is opaque; Mix blends all of RGBA
 #                   --ties       over a black ground the ties scatter (v0.1.1)
+#                   --readback   a repeat draw of an instant (Resolume's
+#                                preview, output, thumbnails, at one host
+#                                time) weaves nothing -- no cells pass, no
+#                                read-back, no loom -- and draws exactly what
+#                                the one draw would; a control that moves
+#                                the weave, a stopped clock, a clock going
+#                                back and a host with no clock all weave
+#                   --glstate    the host's GL state comes back as it was
+#                                (InitGL and DeInitGL too), and none of it
+#                                (blend, scissor, cull, a pack or unpack
+#                                buffer) reaches the passes
 #                   --negative   every one of those FAILS on a perturbed model
 #   software      the same checks at 320x180 on Apple's SOFTWARE renderer,
 #                 which is what GitHub's macOS runners have and which is not
@@ -42,6 +53,15 @@
 #                 no parameter refused, a failed render is exit 1, a closed
 #                 stdout is exit 1 (SIGPIPE ignored, never 141), and options
 #                 STEP between cues rather than ramping through their values
+#   construct     a constructor takes microseconds and touches no file: the
+#                 log folder is InitGL's job, made with mkdir(2). Once with a
+#                 quote in the folder's name (a shell-quoted mkdir fails on it)
+#                 and once without (the old constructor made it).
+#   repeat        Resolume draws each instant two or more times (preview,
+#                 output, thumbnails) at the same host time: every frame of
+#                 busy footage drawn three times must give the same picture,
+#                 byte for byte, as drawn once -- in seconds and in
+#                 milliseconds, as Resolume sends it.
 #   sweep         does every control change the picture
 #   bench         the render cost, for the record. Not pass/fail.
 #   registration  does the bundle contain a plugin at all -- a file-scope
@@ -172,7 +192,7 @@ else
 	printf '%s\n' "$out" | tail -5 | sed 's/^/      /'
 fi
 
-CHECKS="floats coverage twill shuttle distance resize alpha ties negative"
+CHECKS="floats coverage twill shuttle distance resize alpha ties readback glstate negative"
 
 for size in 320x180 1280x720; do
 	step "checks at $size"
@@ -280,6 +300,55 @@ else
 fi
 rm -f "$raw" "$many" "$cues" "$outs" "$still"
 
+#---------------------------------------------------------------------------
+# The constructor: each run is a process of its own, because the log is
+# opened once per process. jqtest makes a fresh folder with a quote in its
+# name unless JACQUARD_LOG_DIR names one; the second run names a plain one.
+#---------------------------------------------------------------------------
+step "construct"
+plain="$( mktemp -d )"
+for label in "a quote in the log folder's name" "a plain log folder"; do
+	if [ "$label" = "a plain log folder" ]; then
+		out=$( JACQUARD_LOG_DIR="$plain/logs" "$JQTEST" --construct --size 320x180 2>&1 )
+	else
+		out=$( env -u JACQUARD_LOG_DIR "$JQTEST" --construct --size 320x180 2>&1 )
+	fi
+	if [ $? -eq 0 ]; then
+		pass "$label: $( printf '%s\n' "$out" | grep '^construct: [0-9]' )"
+	else
+		fail "jqtest --construct, $label"
+		printf '%s\n' "$out" | sed 's/^/      /'
+	fi
+done
+rm -rf "$plain"
+
+#---------------------------------------------------------------------------
+# Each instant drawn three times, as Resolume draws its preview, its output and
+# its thumbnails, must be the picture drawn once: nothing may step per call.
+# Busy footage (a new random picture every frame: the k-means cannot settle in
+# one draw), threads shaded, 12 frames, in seconds and in milliseconds. The
+# control: frame 11 against frame 12 must differ, or the comparison could see
+# nothing.
+#---------------------------------------------------------------------------
+step "repeat"
+dir="$( mktemp -d )"
+args=( --size 320x180 --source footage )
+if "$JQTEST" "${args[@]}" --frames 12 --repeat 1 --out "$dir/once.png" >/dev/null 2>&1 \
+   && "$JQTEST" "${args[@]}" --frames 12 --repeat 3 --out "$dir/thrice.png" >/dev/null 2>&1 \
+   && "$JQTEST" "${args[@]}" --frames 12 --repeat 3 --host-ms --out "$dir/thrice-ms.png" >/dev/null 2>&1 \
+   && "$JQTEST" "${args[@]}" --frames 11 --repeat 1 --out "$dir/before.png" >/dev/null 2>&1; then
+	if cmp -s "$dir/once.png" "$dir/before.png"; then
+		fail "frames 11 and 12 render the same -- the repeat comparison cannot see a difference"
+	elif cmp -s "$dir/once.png" "$dir/thrice.png" && cmp -s "$dir/once.png" "$dir/thrice-ms.png"; then
+		pass "12 frames of busy footage drawn three times each are byte-identical to drawn once, in seconds and in milliseconds (and frame 11 differs from 12)"
+	else
+		fail "drawing each frame three times changes the picture -- something steps per call, not per host time"
+	fi
+else
+	fail "jqtest --repeat did not render"
+fi
+rm -rf "$dir"
+
 step "sweep"
 for size in 320x180 480x270; do
 	if out=$(python3 tools/sweep.py --binary "$JQTEST" --size $size 2>/dev/null); then
@@ -291,7 +360,9 @@ for size in 320x180 480x270; do
 done
 
 step "bench (for the record)"
-"$JQTEST" --bench --frames 30 2>&1 | sed -n '3,10p' | sed 's/^/   /'
+"$JQTEST" --bench --frames 30 2>&1 | sed -n '4,11p' | sed 's/^/   /'
+printf '   each frame drawn three times at one host time, as Resolume draws it:\n'
+"$JQTEST" --bench --frames 30 --repeat 3 2>&1 | sed -n '5,11p' | sed 's/^/   /'
 
 BUNDLE="$BUILD/Jacquard.bundle"
 BIN="$BUNDLE/Contents/MacOS/Jacquard"
@@ -327,10 +398,11 @@ if [ "$(uname)" = "Darwin" ] && [ -d "$BUNDLE" ]; then
 		fail "CFBundleIdentifier is '$ident'"
 	fi
 	about=$(sed -n 's/.*versionFallback = "v\([^"]*\)".*/\1/p' source/StoatworksAbout.h)
-	if [ "$version" = "0.1.1" ] && [ "$about" = "0.1.1" ]; then
-		pass "version 0.1.1 in the plist and in StoatworksAbout.h"
+	want=$(sed -n 's/^    VERSION \([0-9.]*\)$/\1/p' CMakeLists.txt | head -1)
+	if [ -n "$want" ] && [ "$version" = "$want" ] && [ "$about" = "$want" ]; then
+		pass "version $want (CMakeLists.txt) in the plist and in StoatworksAbout.h"
 	else
-		fail "version: plist '$version', StoatworksAbout.h '$about'"
+		fail "version: CMakeLists.txt '$want', plist '$version', StoatworksAbout.h '$about'"
 	fi
 
 	step "codesign"
@@ -361,6 +433,22 @@ if [ "$(uname)" = "Darwin" ] && [ -d "$BUNDLE" ]; then
 	else
 		printf '   skipped: oxbow not built at %s\n' "$OXBOW"
 	fi
+fi
+
+# ---------------------------------------------------------------------------
+# Arena presets: the XML compiled into the plugin (presets/arena/**.xml) must be
+# what presets/arena.json says, built by the fleet kit in
+# stoatworks-backend/resolume-presets. The kit lives outside this repo, so a
+# machine without the backend checkout skips the check.
+# ---------------------------------------------------------------------------
+step "Arena presets"
+KIT="${ARENA_PRESETS_KIT:-$HOME/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py}"
+if [[ ! -f "$KIT" ]]; then
+	printf '   skipped: no kit at %s -- presets/arena/**.xml is UNCHECKED\n' "$KIT"
+elif python3 "$KIT" build . --check >/dev/null 2>&1; then
+	pass "presets/arena/**.xml agrees with presets/arena.json"
+else
+	fail "presets/arena/**.xml is stale: run $KIT build ."
 fi
 
 printf '\n'

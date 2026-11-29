@@ -33,7 +33,11 @@
 namespace jacquard::diag
 {
 
-/// Open the log file and record the plugin build, once per process.
+/// Open the log file and record the plugin build, once per process. Makes
+/// the log folder (mkdir(2), no shell) and writes a line, so it belongs in
+/// InitGL and never in a constructor: a constructor must take microseconds
+/// and touch no disk (Arena 7.29 deinitialises one instance on another
+/// thread while it constructs the next; `jqtest --construct`).
 void init();
 
 void info( const std::string& message );

@@ -35,8 +35,10 @@
  *
  * ------------------------------------------------------- what is missing
  *
- * **Nothing audio**: Jacquard has no audio path. **No clock**: the plugin reads
- * no time, so the page's clock only moves the clip. **The About block is
+ * **Nothing audio**: Jacquard has no audio path. **No clock**: the cloth reads
+ * no time, so the page's clock only moves the clip -- and, as the plugin's
+ * SetTime does, tells a repeat draw of an instant (a redraw while paused)
+ * from a new one, which draws the last weave again. **The About block is
  * absent**, as on every page in this suite. **The four integer controls are
  * dropdowns**: the kit has no integer control, so Ends, Picks, Max Float and
  * Shuttles are dropdowns of every value in the plugin's range, as teletext's
@@ -249,6 +251,12 @@ const assemble = (body) => VERSION + body;
 /// The k-means reads at most this many crossings a frame (Jacquard.cpp).
 const K_PALETTE_SAMPLES = 16384;
 
+/// The repeat guard (Jacquard.h): a draw whose time moved by less than this
+/// is a repeat of the last instant, while it is one of at most
+/// K_MAX_REPEATS in a row; more is a clock that has stopped.
+const K_REPEAT_SECONDS = 0.0005;
+const K_MAX_REPEATS = 8;
+
 /// What the line under the canvas reports. Filled by the renderer.
 const telemetry = { ends: 0, picks: 0, shuttles: 0, programmes: 0, remembered: false, cpuMillis: 0, colours: [] };
 
@@ -277,14 +285,37 @@ function createRenderer(gl, quad) {
   let means = new Float32Array(0);
   let liftBytes = new Uint8Array(0);
 
+  // Jacquard::repeatDraw. Every draw used to weave, so a redraw of the same
+  // instant (a paused page redrawn) wove again from its own last weave.
+  // The page always has a time, so it is SetTime on every draw.
+  let lastDrawTime = null;
+  let repeatRun = 0;
+  let wovenKey = null; // null: the lift texture holds no weave
+  let shuttles = [];
+  function repeatDraw(time) {
+    if (lastDrawTime !== null) {
+      const step = time - lastDrawTime;
+      if (step >= 0 && step < K_REPEAT_SECONDS) {
+        repeatRun += 1;
+        return repeatRun <= K_MAX_REPEATS;
+      }
+    }
+    repeatRun = 0;
+    lastDrawTime = time;
+    return false;
+  }
+
   hooks.fresh = () => {
     kmeans = new L.KMeans();
     lastPaletteSource = -1;
     cloth = null;
+    lastDrawTime = null;
+    repeatRun = 0;
+    wovenKey = null;
   };
 
   return {
-    render({ input, params, width: vpW, height: vpH }) {
+    render({ input, params, width: vpW, height: vpH, time }) {
       // The host stores every parameter as a float.
       const p = (id) => Math.fround(params.get(id));
       const width = input.width;
@@ -307,6 +338,15 @@ function createRenderer(gl, quad) {
       const warp = [L.toLinear(p('warpR')), L.toLinear(p('warpG')), L.toLinear(p('warpB'))];
 
       //------------------------------------------------------------------
+      // Weave, or draw the last weave again: a repeat draw of the instant
+      // weaves only if the grid or a loom or thread control has moved.
+      // Thread Shading, Zoom and Mix are the render's.
+      //------------------------------------------------------------------
+      const key = [ends, picks, maxFloat, shuttleCount, source, mode, p('warpR'), p('warpG'), p('warpB')].join(' ');
+      const repeat = repeatDraw(time);
+      const weaveNow = !repeat || wovenKey !== key;
+
+      //------------------------------------------------------------------
       // Buffers.
       //------------------------------------------------------------------
       cells.ensure(ends, picks, gl.RGBA32F);
@@ -323,66 +363,68 @@ function createRenderer(gl, quad) {
         liftPicks = picks;
       }
 
-      //------------------------------------------------------------------
-      // 1. Cells: one linear mean per crossing.
-      //------------------------------------------------------------------
-      cells.bind();
-      gl.disable(gl.BLEND);
-      cellsShader.use();
-      bindTexture(gl, 0, input.texture);
-      cellsShader.setSampler('InputTexture', 0);
-      gl.uniform2i(cellsShader.location('InputSize'), width, height);
-      gl.uniform2i(cellsShader.location('Grid'), ends, picks);
-      quad.draw();
+      if (weaveNow) {
+        //------------------------------------------------------------------
+        // 1. Cells: one linear mean per crossing.
+        //------------------------------------------------------------------
+        cells.bind();
+        gl.disable(gl.BLEND);
+        cellsShader.use();
+        bindTexture(gl, 0, input.texture);
+        cellsShader.setSampler('InputTexture', 0);
+        gl.uniform2i(cellsShader.location('InputSize'), width, height);
+        gl.uniform2i(cellsShader.location('Grid'), ends, picks);
+        quad.draw();
 
-      // Read them back: at most 320 x 320 x 4 floats. The one stall, and the
-      // price of an encoder that is exact.
-      if (means.length !== ends * picks * 4) means = new Float32Array(ends * picks * 4);
-      gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
-      gl.readPixels(0, 0, ends, picks, gl.RGBA, gl.FLOAT, means);
-      hooks.lastMeans = means;
+        // Read them back: at most 320 x 320 x 4 floats. The one stall, and the
+        // price of an encoder that is exact.
+        if (means.length !== ends * picks * 4) means = new Float32Array(ends * picks * 4);
+        gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
+        gl.readPixels(0, 0, ends, picks, gl.RGBA, gl.FLOAT, means);
+        hooks.lastMeans = means;
 
-      //------------------------------------------------------------------
-      // 2. The shuttles, and the loom. CPU — here, the JavaScript port.
-      //------------------------------------------------------------------
-      const started = performance.now();
-      if (source !== lastPaletteSource) kmeans.reset();
-      lastPaletteSource = source;
+        //------------------------------------------------------------------
+        // 2. The shuttles, and the loom. CPU — here, the JavaScript port.
+        //------------------------------------------------------------------
+        const started = performance.now();
+        if (source !== lastPaletteSource) kmeans.reset();
+        lastPaletteSource = source;
 
-      let shuttles;
-      if (source === L.K_CLIP) {
-        const count = ends * picks;
-        kmeans.update(means, count, shuttleCount, Math.floor((count + K_PALETTE_SAMPLES - 1) / K_PALETTE_SAMPLES));
-        shuttles = kmeans.centres.map((c) => c.slice());
-      } else {
-        shuttles = L.fixed(source, shuttleCount);
-      }
-
-      cloth = L.weave(means, { ends, picks, warp, shuttles, maxFloat, mode }, cloth);
-      hooks.lastCloth = cloth;
-      hooks.lastShuttles = shuttles;
-
-      // uploadLift
-      if (liftBytes.length !== ends * picks * 2) liftBytes = new Uint8Array(ends * picks * 2);
-      for (let j = 0; j < picks; j += 1) {
-        for (let i = 0; i < ends; i += 1) {
-          const cell = j * ends + i;
-          liftBytes[cell * 2] = cloth.lift[cell] ? 255 : 0;
-          liftBytes[cell * 2 + 1] = cloth.weft[j];
+        if (source === L.K_CLIP) {
+          const count = ends * picks;
+          kmeans.update(means, count, shuttleCount, Math.floor((count + K_PALETTE_SAMPLES - 1) / K_PALETTE_SAMPLES));
+          shuttles = kmeans.centres.map((c) => c.slice());
+        } else {
+          shuttles = L.fixed(source, shuttleCount);
         }
-      }
-      gl.bindTexture(gl.TEXTURE_2D, liftTexture);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ends, picks, gl.RG, gl.UNSIGNED_BYTE, liftBytes);
-      gl.bindTexture(gl.TEXTURE_2D, null);
 
-      telemetry.cpuMillis = performance.now() - started;
-      telemetry.ends = ends;
-      telemetry.picks = picks;
-      telemetry.shuttles = shuttles.length;
-      telemetry.programmes = cloth.programmes;
-      telemetry.remembered = cloth.remembered;
-      telemetry.colours = shuttles.map((c) => c.map(L.toEncoded));
+        cloth = L.weave(means, { ends, picks, warp, shuttles, maxFloat, mode }, cloth);
+        hooks.lastCloth = cloth;
+        hooks.lastShuttles = shuttles;
+
+        // uploadLift
+        if (liftBytes.length !== ends * picks * 2) liftBytes = new Uint8Array(ends * picks * 2);
+        for (let j = 0; j < picks; j += 1) {
+          for (let i = 0; i < ends; i += 1) {
+            const cell = j * ends + i;
+            liftBytes[cell * 2] = cloth.lift[cell] ? 255 : 0;
+            liftBytes[cell * 2 + 1] = cloth.weft[j];
+          }
+        }
+        gl.bindTexture(gl.TEXTURE_2D, liftTexture);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ends, picks, gl.RG, gl.UNSIGNED_BYTE, liftBytes);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+
+        telemetry.cpuMillis = performance.now() - started;
+        telemetry.ends = ends;
+        telemetry.picks = picks;
+        telemetry.shuttles = shuttles.length;
+        telemetry.programmes = cloth.programmes;
+        telemetry.remembered = cloth.remembered;
+        telemetry.colours = shuttles.map((c) => c.map(L.toEncoded));
+        wovenKey = key;
+      }
 
       //------------------------------------------------------------------
       // 3. Render, onto the canvas. The host's viewport is the whole canvas.
@@ -532,7 +574,7 @@ const demo = mountDemo({
     'The loom remembers its last frame as small costs in each pick’s table, so a still clip holds still. It forgets when the grid, the shuttle count or the structure mode changes — and here also when the page reloads.',
     'Ends, Picks, Max Float and Shuttles are FF_TYPE_INTEGER in the plugin. The kit has no integer control, so they are dropdowns of every value in the plugin’s range.',
     'The plugin’s Perturb test hooks, its forced structure and its greedy weaver (negative controls for the harness) are not ported: none of them is part of what the plugin does in a host.',
-    'There is no audio caveat and no clock caveat on this page: Jacquard has no audio path and reads no time.',
+    'There is no audio caveat and no clock caveat on this page: Jacquard has no audio path, and nothing in the cloth depends on time. The plugin reads the host clock only to tell a repeat draw of an instant from a new one, and draws the last weave again for up to eight repeats in a row (more is a clock that has stopped, and every draw weaves again); this page does the same with its own clock, so the first few controls moved while paused redraw the cloth without weaving it again, unless the control is one the weave depends on.',
     'The plugin’s proof — every pick against an exhaustive search, no float past the limit, each structure’s exact weft ratio, the twill’s angle, one weft a pick, the distance to the picture — is an offline harness in the repository. Nothing on this page measures anything; the line under the canvas reports what the ported loom did.',
   ],
 
