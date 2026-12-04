@@ -34,7 +34,7 @@ warp and six shuttles dyed from the picture.*
 > has only driven v0.1.2 through Arena's REST API: it loads in Arena 7.29, and its six presets
 > are listed, each recalls exactly, and each was drawn there as a still on a test picture,
 > never watched moving. The fleet's own test host, `oxbow`, has run it for 120 frames.
-> v0.1.2 on Windows: WINDOWS_PENDING.
+> v0.1.2 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 > On Windows, v0.1.1 has been through the gate: the v0.1.1 DLL release.yml built from this source loads in Resolume Arena 7.27.1 on software rendering (win-lab, Mesa llvmpipe, no GPU), registers as `SW Jacquard` / `JQ01` / effect, all 19 host controls match what the plugin declares, it renders, Arena's log stays clean, and all 14 valued controls move the picture (38 to 68 levels against a noise floor of 0): 9 of the fleet Arena gate's 9 checks, one run on 2026-09-25 (v0.1.0's DLL passed the same 9, with 35 to 66). The gate's picture is a still, so it says nothing about how the cloth moves; software rendering says nothing about a GPU or about speed. MSVC compiled it first time.
 > Try it on a spare layer before you put it in a show.
 >
@@ -410,7 +410,7 @@ upload settings no longer change the picture.
   and its six presets are listed, recalled exactly and drawn as stills on a test picture; nobody
   has watched it moving in Arena's window. Everything numeric was compiled, rendered and measured
   offline against the real plugin class in a headless CGL context, plus an `oxbow` load, so the
-  v0.1.2 fixes are proven by the harness, not in Resolume. v0.1.2 on Windows: WINDOWS_PENDING.
+  v0.1.2 fixes are proven by the harness, not in Resolume. v0.1.2 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 - **Never seen on camera footage**, only on Resolume's bundled CG loops.
 - **On a Mac I've only run it on Apple silicon** (an M4 Max, and CI's macOS runner), although
   the macOS build contains an Intel slice. On Windows, see the note at the top of this guide.

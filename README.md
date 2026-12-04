@@ -10,7 +10,7 @@
 > picture, never watched moving. On macOS it's also loaded by
 > [oxbow](https://github.com/stoatworks-labs/oxbow), which is a real FFGL host but isn't
 > Resolume. On Windows v0.1.1 went through the gate in Resolume Arena 7.27.1 on software
-> rendering; v0.1.2 on Windows: WINDOWS_PENDING. The numbers are under [Status](#status).
+> rendering; v0.1.2 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none. The numbers are under [Status](#status).
 
 Your clip, woven on a jacquard loom, as an FFGL effect for [Resolume](https://resolume.com)
 Arena and Avenue. The jacquard loom was reading punched cards long before computers were, so
@@ -246,7 +246,7 @@ proven by the harness, not in Resolume.
 
 ### In Resolume Arena, on Windows
 
-v0.1.2 on Windows: WINDOWS_PENDING.
+v0.1.2 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 
 The v0.1.1 DLL that release.yml built from this source loads in Resolume Arena 7.27.1 on
 software rendering (win-lab, Mesa llvmpipe, no GPU) and registers as `SW Jacquard` / `JQ01` /

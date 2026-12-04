@@ -17,7 +17,7 @@ the same evening: ties over a black ground scatter in satin order instead of lin
 however many times the host draws it, gives the host's GL state back, opens the log in
 InitGL instead of a shell from the constructor ("Resolume's habits, found for v0.1.2" in
 the traps), and adds six Arena-native presets (below). On macOS Resolume has only driven
-it through its REST API (the presets); v0.1.2 on Windows: WINDOWS_PENDING.
+it through its REST API (the presets); v0.1.2 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 
 Built 2026-09-25 in one session from `specs/SPEC-jacquard.md`, `BRIEF.md` and
 `BRIEF-ADDENDUM.md`. Tranche five; Allan's own pick. Templates: **teletext** for the
@@ -713,7 +713,7 @@ presets" step included.
 - **Temporal stability is measured, not checked**: see the trap, the filming bullet below
   for v0.1.0's numbers on eight moving clips, and "Ties over black lined up" for v0.1.1's
   against v0.1.0 on six.
-- **Windows, in Resolume Arena 7.27.1** (win-lab, Mesa llvmpipe, no GPU, 2026-09-25): On Windows it has: the v0.1.1 DLL release.yml built from this source loads in Resolume Arena 7.27.1 on software rendering (win-lab, Mesa llvmpipe, no GPU), registers as `SW Jacquard` / `JQ01` / effect, all 19 host controls match what the plugin declares, it renders, Arena's log stays clean, and all 14 valued controls move the picture (38 to 68 levels against a noise floor of 0): 9 of the fleet Arena gate's 9 checks, one run on 2026-09-25 (v0.1.0's DLL passed the same 9, with 35 to 66). The gate's picture is a still, so it says nothing about how the cloth moves; software rendering says nothing about a GPU or about speed. MSVC compiled it first time. v0.1.2 on Windows: WINDOWS_PENDING.
+- **Windows, in Resolume Arena 7.27.1** (win-lab, Mesa llvmpipe, no GPU, 2026-09-25): On Windows it has: the v0.1.1 DLL release.yml built from this source loads in Resolume Arena 7.27.1 on software rendering (win-lab, Mesa llvmpipe, no GPU), registers as `SW Jacquard` / `JQ01` / effect, all 19 host controls match what the plugin declares, it renders, Arena's log stays clean, and all 14 valued controls move the picture (38 to 68 levels against a noise floor of 0): 9 of the fleet Arena gate's 9 checks, one run on 2026-09-25 (v0.1.0's DLL passed the same 9, with 35 to 66). The gate's picture is a still, so it says nothing about how the cloth moves; software rendering says nothing about a GPU or about speed. MSVC compiled it first time. v0.1.2 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 - **The fixed swatches, the cost constants (kTie, kLattice, the kHold terms) and the
   shading constants** are chosen, not derived.
 - **No brocade mode, no Preset control (the six presets are Arena-only, below), no OpenFX
